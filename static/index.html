@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SQL 数据库学习课程 - Learn SQL</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<header>
+  <h1>&#9670; Learn SQL</h1>
+  <span class="subtitle">交互式 SQL 数据库学习平台</span>
+  <nav>
+    <a href="#" onclick="switchMode('course')" id="nav-course" class="active">课程学习</a>
+    <a href="#" onclick="switchMode('sandbox')" id="nav-sandbox">自由探索</a>
+  </nav>
+</header>
+
+<div class="main-layout">
+
+  <!-- ====== Sidebar ====== -->
+  <aside class="sidebar" id="sidebar">
+    <h3>课程目录</h3>
+    <div class="lesson-list" id="lesson-list">
+      <div class="result-empty">加载中...</div>
+    </div>
+  </aside>
+
+  <!-- ====== Content Area ====== -->
+  <div class="content-area">
+
+    <!-- Course Mode -->
+    <div id="course-mode">
+      <div class="content-scroll" id="content-scroll">
+        <div class="lesson-content" id="lesson-content">
+          <div style="text-align:center;padding:60px 20px;">
+            <h2 style="color:#484f58;">欢迎来到 SQL 学习平台</h2>
+            <p style="color:#484f58;">请从左侧选择一个课程开始学习</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="exercise-panel hidden" id="exercise-panel">
+        <div class="exercise-info">
+          <span class="exercise-badge" id="exercise-tag">习题 1/4</span>
+          <div>
+            <div class="exercise-title" id="exercise-title"></div>
+            <div class="exercise-instruction" id="exercise-instruction"></div>
+          </div>
+        </div>
+
+        <div class="sql-editor-container">
+          <div class="sql-editor">
+            <textarea id="sql-editor" placeholder="在此输入你的 SQL 语句...&#10;例如：SELECT name, price FROM products WHERE price > 100;"></textarea>
+            <div class="editor-actions">
+              <button class="btn btn-primary" onclick="submitExercise()">提交答案</button>
+              <button class="btn btn-secondary" onclick="showHint()">查看提示</button>
+              <button class="btn btn-secondary" onclick="prevExercise()">上一题</button>
+              <button class="btn btn-secondary" onclick="nextExercise()">下一题</button>
+            </div>
+          </div>
+
+          <div class="result-panel" id="result-panel">
+            <div class="result-header">
+              <span>查询结果</span>
+              <span class="result-meta" id="result-meta"></span>
+            </div>
+            <div class="result-scroll" id="result-scroll">
+              <div class="result-empty">运行你的 SQL 查看结果</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="feedback hidden" id="feedback"></div>
+      </div>
+    </div>
+
+    <!-- Sandbox Mode -->
+    <div id="sandbox-mode" class="hidden" style="display:flex;flex-direction:column;flex:1;padding:20px;">
+      <div style="margin-bottom:12px;">
+        <h3 style="color:#8b949e;font-size:13px;">数据库表结构</h3>
+        <pre style="background:#0d1117;border:1px solid #30363d;padding:12px;border-radius:6px;font-size:12px;color:#c9cdd3;" id="schema-info">加载中...</pre>
+      </div>
+      <div class="sql-editor-container" style="flex:1;">
+        <div class="sql-editor">
+          <textarea id="sandbox-editor" placeholder="自由探索数据库，输入任何 SQL 语句...&#10;例如：SELECT * FROM products LIMIT 10;" style="flex:1;"></textarea>
+          <div class="editor-actions">
+            <button class="btn btn-primary" onclick="runSandbox()">运行</button>
+            <button class="btn btn-danger" onclick="document.getElementById('sandbox-editor').value=''">清空</button>
+          </div>
+        </div>
+        <div class="result-panel" id="sandbox-result-panel">
+          <div class="result-header">
+            <span>查询结果</span>
+            <span class="result-meta" id="sandbox-result-meta"></span>
+          </div>
+          <div class="result-scroll" id="sandbox-result-scroll">
+            <div class="result-empty">运行你的 SQL 查看结果</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+// ============ State ============
+let currentMode = 'course';
+let lessons = [];
+let currentLesson = null;
+let currentExerciseIdx = 0;
+let currentHint = '';
+
+// ============ Init ============
+async function init() {
+    try {
+        const res = await fetch('/api/lessons');
+        lessons = await res.json();
+        renderLessonList();
+
+        const savedLesson = localStorage.getItem('learn-sql-lesson');
+        if (savedLesson) selectLesson(parseInt(savedLesson));
+    } catch (err) {
+        console.error('加载课程失败:', err);
+        document.getElementById('lesson-list').innerHTML =
+            '<div class="result-empty">加载失败，请确认服务是否启动</div>';
+    }
+
+    loadSchema();
+}
+
+// ============ Lesson List ============
+function renderLessonList() {
+    const container = document.getElementById('lesson-list');
+    container.innerHTML = lessons.map(l => `
+        <div class="lesson-item ${currentLesson?.id === l.id ? 'active' : ''}"
+             onclick="selectLesson(${l.id})">
+            <div class="lesson-num">第 ${l.id} 课 · ${l.concept}</div>
+            <div class="lesson-title">${l.title}</div>
+            <div class="lesson-meta">
+                <span>&#9998; ${l.exercise_count} 道习题</span>
+            </div>
+        </div>
+    `).join('');
+}
+
+// ============ Load Schema ============
+async function loadSchema() {
+    const sqls = [
+        `PRAGMA table_list`,
+        `SELECT sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`
+    ];
+    try {
+        const res = await fetch('/api/query', {
+            method: 'POST',
+            headers: {'Content-Type':'application/json'},
+            body: JSON.stringify({sql: sqls[1]})
+        });
+        const data = await res.json();
+        if (data.success && data.result) {
+            const createStmts = data.result.rows.map(r => r[0]).filter(Boolean).join(';\n');
+            document.getElementById('schema-info').textContent = createStmts || '无数据';
+        }
+    } catch (err) {
+        document.getElementById('schema-info').textContent = '加载失败';
+    }
+}
+
+// ============ Select Lesson ============
+async function selectLesson(id) {
+    currentLesson = null;
+    currentExerciseIdx = 0;
+    document.getElementById('exercise-panel').classList.remove('hidden');
+
+    const contentDiv = document.getElementById('lesson-content');
+    contentDiv.innerHTML = '<div style="text-align:center;padding:40px;">加载中...</div>';
+
+    try {
+        const res = await fetch(`/api/lessons/${id}`);
+        const lesson = await res.json();
+        currentLesson = lesson;
+        localStorage.setItem('learn-sql-lesson', id);
+        renderLessonList();
+
+        contentDiv.innerHTML = renderMarkdown(lesson.content);
+        loadExercise(0);
+    } catch (err) {
+        contentDiv.innerHTML = '<p style="color:#f87179;">加载失败</p>';
+    }
+}
+
+function renderMarkdown(text) {
+    let html = text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+
+    // Code blocks
+    html = html.replace(/```sql\n([\s\S]*?)```/g,
+        '<pre><code>$1</code></pre>');
+    html = html.replace(/```(\w*)\n([\s\S]*?)```/g,
+        '<pre><code>$2</code></pre>');
+
+    // Inline code
+    html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
+
+    // Headers
+    html = html.replace(/^#### (.+)$/gm, '<h4>$1</h4>');
+    html = html.replace(/^### (.+)$/gm, '<h3>$1</h3>');
+    html = html.replace(/^## (.+)$/gm, '<h2>$1</h2>');
+
+    // Bold
+    html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+
+    // Italic
+    html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+
+    // Blockquotes
+    html = html.replace(/^&gt; (.+)$/gm, '<blockquote>$1</blockquote>');
+    html = html.replace(/^> (.+)$/gm, '<blockquote>$1</blockquote>');
+
+    // HR
+    html = html.replace(/^---$/gm, '<hr>');
+
+    // Tables
+    html = html.replace(/\|(.+)\|\n\|[- |]+\|\n([\s\S]*?)(?=\n\n|$)/g, function(match, header, body) {
+        const headers = header.split('|').filter(h => h.trim());
+        const rows = body.trim().split('\n').map(r => r.split('|').filter(c => c.trim()));
+        return '<table>' +
+            '<thead><tr>' + headers.map(h => `<th>${h.trim()}</th>`).join('') + '</tr></thead>' +
+            '<tbody>' + rows.map(r => '<tr>' + r.map(c => `<td>${c.trim()}</td>`).join('') + '</tr>').join('') +
+            '</tbody></table>';
+    });
+
+    // Unordered lists
+    html = html.replace(/^(\s*)- (.+)$/gm, '<li>$2</li>');
+    html = html.replace(/((?:<li>.*<\/li>\n?)+)/g, '<ul>$1</ul>');
+
+    // Ordered lists
+    html = html.replace(/^(\s*)\d+\. (.+)$/gm, '<li>$2</li>');
+
+    // Merge adjacent <ul> and </ul><ul>
+    html = html.replace(/<\/ul>\n<ul>/g, '');
+    html = html.replace(/<\/ol>\n<ol>/g, '');
+
+    // Paragraphs
+    html = html.replace(/\n\n/g, '</p><p>');
+    html = '<p>' + html + '</p>';
+    html = html.replace(/<p>\s*<\/p>/g, '');
+    html = html.replace(/<\/p>\n<p>/g, '</p><p>');
+    html = html.replace(/<p><h([2-4])>/g, '<h$1>');
+    html = html.replace(/<\/h([2-4])><\/p>/g, '</h$1>');
+    html = html.replace(/<p><ul>/g, '<ul>');
+    html = html.replace(/<\/ul><\/p>/g, '</ul>');
+    html = html.replace(/<p><pre>/g, '<pre>');
+    html = html.replace(/<\/pre><\/p>/g, '</pre>');
+    html = html.replace(/<p><table>/g, '<table>');
+    html = html.replace(/<\/table><\/p>/g, '</table>');
+    html = html.replace(/<p><blockquote>/g, '<blockquote>');
+    html = html.replace(/<\/blockquote><\/p>/g, '</blockquote>');
+
+    return html;
+}
+
+// ============ Exercise Navigation ============
+function loadExercise(idx) {
+    if (!currentLesson) return;
+
+    const exercises = currentLesson.exercises;
+    if (idx < 0 || idx >= exercises.length) return;
+
+    currentExerciseIdx = idx;
+    const ex = exercises[idx];
+
+    document.getElementById('exercise-tag').textContent = `习题 ${idx + 1}/${exercises.length}`;
+    document.getElementById('exercise-title').textContent = ex.title;
+    document.getElementById('exercise-instruction').textContent = ex.instruction;
+    document.getElementById('sql-editor').value = '';
+    document.getElementById('result-scroll').innerHTML =
+        '<div class="result-empty">运行你的 SQL 查看结果</div>';
+    document.getElementById('result-meta').textContent = '';
+    document.getElementById('feedback').classList.add('hidden');
+    currentHint = ex.hint;
+}
+
+function prevExercise() {
+    loadExercise(currentExerciseIdx - 1);
+}
+
+function nextExercise() {
+    loadExercise(currentExerciseIdx + 1);
+}
+
+// ============ Submit Exercise ============
+async function submitExercise() {
+    if (!currentLesson) return;
+
+    const sql = document.getElementById('sql-editor').value.trim();
+    if (!sql) {
+        showFeedback('error', '请先输入 SQL 语句');
+        return;
+    }
+
+    const ex = currentLesson.exercises[currentExerciseIdx];
+    const panel = document.getElementById('result-panel');
+    panel.classList.add('loading');
+
+    try {
+        const res = await fetch(
+            `/api/lessons/${currentLesson.id}/exercises/${ex.id}/submit`,
+            {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({sql})
+            }
+        );
+        const data = await res.json();
+
+        if (data.student_result) {
+            renderResult('result-scroll', 'result-meta', data.student_result);
+        }
+
+        if (data.passed) {
+            showFeedback('success', data.message);
+            document.getElementById('feedback').classList.add('hint');
+        } else {
+            showFeedback('error', data.message);
+        }
+
+        if (data.expected_result && !data.passed) {
+            const container = document.getElementById('result-scroll');
+            container.innerHTML +=
+                '<div style="color:#8b949e;font-size:12px;margin-top:12px;padding:0 12px;">--- 预期结果 ---</div>';
+            const tempDiv = document.createElement('div');
+            renderResultTo(tempDiv, data.expected_result);
+            container.appendChild(tempDiv);
+        }
+
+        if (data.hint) {
+            showFeedback('hint', data.hint);
+        }
+    } catch (err) {
+        showFeedback('error', '请求失败：' + err.message);
+    } finally {
+        panel.classList.remove('loading');
+    }
+}
+
+function showHint() {
+    if (currentHint) {
+        showFeedback('hint', `💡 ${currentHint}`);
+    }
+}
+
+function showFeedback(type, message) {
+    const fb = document.getElementById('feedback');
+    fb.className = `feedback ${type}`;
+    fb.textContent = message;
+    fb.classList.remove('hidden');
+}
+
+// ============ Result Rendering ============
+function renderResult(scrollId, metaId, result) {
+    const container = document.getElementById(scrollId);
+    renderResultTo(container, result);
+
+    document.getElementById(metaId).textContent =
+        `${result.row_count} 行 · ${result.execution_time_ms}ms`;
+}
+
+function renderResultTo(container, result) {
+    if (!result.columns.length) {
+        container.innerHTML = '<div class="result-empty">查询成功，无返回数据</div>';
+        return;
+    }
+
+    let html = '<table class="result-table"><thead><tr>';
+    html += result.columns.map(c => `<th>${escapeHtml(c)}</th>`).join('');
+    html += '</tr></thead><tbody>';
+
+    if (!result.rows.length) {
+        html += '<tr><td colspan="' + result.columns.length +
+                '" style="text-align:center;color:#484f58;">无数据</td></tr>';
+    } else {
+        for (const row of result.rows) {
+            html += '<tr>';
+            for (const cell of row) {
+                const val = cell === null ? '<span style="color:#484f58;">NULL</span>'
+                    : escapeHtml(String(cell));
+                html += `<td>${val}</td>`;
+            }
+            html += '</tr>';
+        }
+    }
+
+    html += '</tbody></table>';
+    container.innerHTML = html;
+}
+
+function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+}
+
+// ============ Mode Switch ============
+function switchMode(mode) {
+    currentMode = mode;
+    document.getElementById('course-mode').classList.toggle('hidden', mode !== 'course');
+    document.getElementById('sandbox-mode').classList.toggle('hidden', mode !== 'sandbox');
+    document.getElementById('sidebar').classList.toggle('hidden', mode !== 'course');
+
+    document.getElementById('nav-course').classList.toggle('active', mode === 'course');
+    document.getElementById('nav-sandbox').classList.toggle('active', mode === 'sandbox');
+
+    if (mode === 'sandbox') {
+        loadSchema();
+    }
+}
+
+// ============ Sandbox Query ============
+async function runSandbox() {
+    const sql = document.getElementById('sandbox-editor').value.trim();
+    if (!sql) return;
+
+    const panel = document.getElementById('sandbox-result-panel');
+    panel.classList.add('loading');
+
+    try {
+        const res = await fetch('/api/query', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({sql})
+        });
+        const data = await res.json();
+
+        if (data.success && data.result) {
+            renderResult('sandbox-result-scroll', 'sandbox-result-meta', data.result);
+        } else {
+            document.getElementById('sandbox-result-scroll').innerHTML =
+                `<div class="result-empty" style="color:#f87179;">${escapeHtml(data.error || '未知错误')}</div>`;
+            document.getElementById('sandbox-result-meta').textContent = '';
+        }
+    } catch (err) {
+        document.getElementById('sandbox-result-scroll').innerHTML =
+            `<div class="result-empty" style="color:#f87179;">请求失败：${escapeHtml(err.message)}</div>`;
+    } finally {
+        panel.classList.remove('loading');
+    }
+}
+
+// ============ Keyboard shortcuts ============
+document.addEventListener('keydown', function(e) {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        if (currentMode === 'sandbox') {
+            runSandbox();
+        } else {
+            submitExercise();
+        }
+    }
+});
+
+// ============ Start ============
+init();
+</script>
+
+</body>
+</html>
