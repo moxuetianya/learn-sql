@@ -280,6 +280,20 @@ header nav a:hover {
     line-height: 1.6;
 }
 
+.exercise-instruction strong {
+    color: #e1e4e8;
+    font-weight: 600;
+}
+
+.exercise-instruction code {
+    background: #21262d;
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 13px;
+    color: #f78166;
+    font-family: 'Fira Code', 'JetBrains Mono', 'Cascadia Code', monospace;
+}
+
 /* ---- SQL Editor ---- */
 .sql-editor-container {
     display: flex;

@@ -8,7 +8,7 @@ pub struct LessonSummary {
     pub exercise_count: usize,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Lesson {
     pub id: usize,
     pub title: String,
@@ -23,6 +23,8 @@ pub struct Exercise {
     pub title: String,
     pub instruction: String,
     pub hint: String,
+    /// 参考答案：只在服务端判题时使用，不随 `/api/lessons/{id}` 下发（避免在页面源码 / 网络面板里剧透）。
+    #[serde(skip_serializing)]
     pub expected_sql: String,
     pub validation: ValidationType,
 }

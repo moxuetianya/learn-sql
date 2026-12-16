@@ -197,71 +197,76 @@ function renderMarkdown(text) {
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
 
-    // Code blocks
-    html = html.replace(/```sql\n([\s\S]*?)```/g,
-        '<pre><code>$1</code></pre>');
-    html = html.replace(/```(\w*)\n([\s\S]*?)```/g,
-        '<pre><code>$2</code></pre>');
-
-    // Inline code
-    html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
+    // 代码块 / 行内代码先抽成占位符（B = 块级，I = 行内），避免其中的 * | 等字符被后续规则误伤，最后再放回
+    const codeStore = [];
+    const stashBlock = (rendered) => `\u0000B${codeStore.push(rendered) - 1}\u0000`;
+    const stashInline = (rendered) => `\u0000I${codeStore.push(rendered) - 1}\u0000`;
+    html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) =>
+        stashBlock(`<pre><code>${code.replace(/\n$/, '')}</code></pre>`));
+    html = html.replace(/`([^`\n]+)`/g, (_, code) => stashInline(`<code>${code}</code>`));
 
     // Headers
     html = html.replace(/^#### (.+)$/gm, '<h4>$1</h4>');
     html = html.replace(/^### (.+)$/gm, '<h3>$1</h3>');
     html = html.replace(/^## (.+)$/gm, '<h2>$1</h2>');
 
-    // Bold
+    // Bold / Italic（斜体不跨行）
     html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-
-    // Italic
-    html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+    html = html.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
 
     // Blockquotes
     html = html.replace(/^&gt; (.+)$/gm, '<blockquote>$1</blockquote>');
-    html = html.replace(/^> (.+)$/gm, '<blockquote>$1</blockquote>');
 
     // HR
     html = html.replace(/^---$/gm, '<hr>');
 
-    // Tables
+    // Tables（按 | 切分单元格；两侧的 | 要去掉，中间的空单元格保留，否则整行会错位）
+    const splitCells = (row) => {
+        let s = row.trim();
+        if (s.startsWith('|')) s = s.slice(1);
+        if (s.endsWith('|')) s = s.slice(0, -1);
+        return s.split('|').map(c => c.trim());
+    };
     html = html.replace(/\|(.+)\|\n\|[- |]+\|\n([\s\S]*?)(?=\n\n|$)/g, function(match, header, body) {
-        const headers = header.split('|').filter(h => h.trim());
-        const rows = body.trim().split('\n').map(r => r.split('|').filter(c => c.trim()));
+        const headers = splitCells(header);
+        const rows = body.trim().split('\n').map(splitCells);
         return '<table>' +
-            '<thead><tr>' + headers.map(h => `<th>${h.trim()}</th>`).join('') + '</tr></thead>' +
-            '<tbody>' + rows.map(r => '<tr>' + r.map(c => `<td>${c.trim()}</td>`).join('') + '</tr>').join('') +
+            '<thead><tr>' + headers.map(h => `<th>${h}</th>`).join('') + '</tr></thead>' +
+            '<tbody>' + rows.map(r => '<tr>' + r.map(c => `<td>${c}</td>`).join('') + '</tr>').join('') +
             '</tbody></table>';
     });
 
-    // Unordered lists
-    html = html.replace(/^(\s*)- (.+)$/gm, '<li>$2</li>');
-    html = html.replace(/((?:<li>.*<\/li>\n?)+)/g, '<ul>$1</ul>');
-
-    // Ordered lists
-    html = html.replace(/^(\s*)\d+\. (.+)$/gm, '<li>$2</li>');
-
-    // Merge adjacent <ul> and </ul><ul>
-    html = html.replace(/<\/ul>\n<ul>/g, '');
-    html = html.replace(/<\/ol>\n<ol>/g, '');
+    // Lists：先标记每一项，再把连续的同类项包成 <ol> / <ul>（不吞掉列表后的换行）
+    html = html.replace(/^[ \t]*- (.+)$/gm, '<uli>$1</uli>');
+    html = html.replace(/^[ \t]*\d+\. (.+)$/gm, '<oli>$1</oli>');
+    html = html.replace(/((?:<oli>[^\n]*<\/oli>\n)*<oli>[^\n]*<\/oli>)/g, m => '<ol>' + m.replace(/oli>/g, 'li>') + '</ol>');
+    html = html.replace(/((?:<uli>[^\n]*<\/uli>\n)*<uli>[^\n]*<\/uli>)/g, m => '<ul>' + m.replace(/uli>/g, 'li>') + '</ul>');
 
     // Paragraphs
     html = html.replace(/\n\n/g, '</p><p>');
     html = '<p>' + html + '</p>';
     html = html.replace(/<p>\s*<\/p>/g, '');
     html = html.replace(/<\/p>\n<p>/g, '</p><p>');
-    html = html.replace(/<p><h([2-4])>/g, '<h$1>');
-    html = html.replace(/<\/h([2-4])><\/p>/g, '</h$1>');
-    html = html.replace(/<p><ul>/g, '<ul>');
-    html = html.replace(/<\/ul><\/p>/g, '</ul>');
-    html = html.replace(/<p><pre>/g, '<pre>');
-    html = html.replace(/<\/pre><\/p>/g, '</pre>');
-    html = html.replace(/<p><table>/g, '<table>');
-    html = html.replace(/<\/table><\/p>/g, '</table>');
-    html = html.replace(/<p><blockquote>/g, '<blockquote>');
-    html = html.replace(/<\/blockquote><\/p>/g, '</blockquote>');
+    // 块级元素不该被包在 <p> 里（代码块此时还是占位符形态）
+    html = html.replace(/<p>\s*(\u0000B\d+\u0000)/g, '$1');
+    html = html.replace(/(\u0000B\d+\u0000)\s*<\/p>/g, '$1');
+    for (const tag of ['h2', 'h3', 'h4', 'ul', 'ol', 'table', 'blockquote']) {
+        html = html.replace(new RegExp(`<p>\\s*<${tag}>`, 'g'), `<${tag}>`);
+        html = html.replace(new RegExp(`</${tag}>\\s*</p>`, 'g'), `</${tag}>`);
+    }
+
+    // 放回代码
+    html = html.replace(/\u0000[BI](\d+)\u0000/g, (_, i) => codeStore[i]);
 
     return html;
+}
+
+// 习题描述只允许行内 Markdown：粗体、行内代码、换行
+function renderInlineMarkdown(text) {
+    return escapeHtml(text)
+        .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/\n/g, '<br>');
 }
 
 // ============ Exercise Navigation ============
@@ -276,7 +281,7 @@ function loadExercise(idx) {
 
     document.getElementById('exercise-tag').textContent = `习题 ${idx + 1}/${exercises.length}`;
     document.getElementById('exercise-title').textContent = ex.title;
-    document.getElementById('exercise-instruction').textContent = ex.instruction;
+    document.getElementById('exercise-instruction').innerHTML = renderInlineMarkdown(ex.instruction);
     document.getElementById('sql-editor').value = '';
     document.getElementById('result-scroll').innerHTML =
         '<div class="result-empty">运行你的 SQL 查看结果</div>';
