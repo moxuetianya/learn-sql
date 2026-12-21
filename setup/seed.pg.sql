@@ -2,11 +2,11 @@
 -- shop 示例数据库 · PostgreSQL 种子数据
 -- 用法: psql -d shop -f setup/seed.pg.sql
 -- ============================================================
-INSERT INTO categories (id, name) VALUES
+INSERT INTO categories (id, name) OVERRIDING SYSTEM VALUE VALUES
   (1, '键盘'), (2, '显示器'), (3, '鼠标'), (4, '耳机'), (5, '书籍'), (6, '椅子');
 SELECT setval('categories_id_seq', 6);
 
-INSERT INTO users (id, username, email, role, created_at) VALUES
+INSERT INTO users (id, username, email, role, created_at) OVERRIDING SYSTEM VALUE VALUES
   (1, 'alice',   'alice@example.com',   'customer', '2025-01-05 09:00:00+08'),
   (2, 'bob',     'bob@example.com',     'customer', '2025-01-12 10:30:00+08'),
   (3, 'charlie', 'charlie@example.com', 'customer', '2025-02-03 14:20:00+08'),
@@ -17,7 +17,7 @@ INSERT INTO users (id, username, email, role, created_at) VALUES
   (8, 'henry',   'henry@example.com',   'customer', '2025-04-20 12:00:00+08');
 SELECT setval('users_id_seq', 8);
 
-INSERT INTO products (id, category_id, name, price_cents, stock, created_at) VALUES
+INSERT INTO products (id, category_id, name, price_cents, stock, created_at) OVERRIDING SYSTEM VALUE VALUES
   ( 1, 1, 'HHKB Professional 2',      189900, 12, '2025-01-15 08:00:00+08'),
   ( 2, 1, 'Leopold FC750R',           89900,  30, '2025-01-15 08:05:00+08'),
   ( 3, 1, 'Keychron Q1 Pro',         129900,  25, '2025-02-01 09:00:00+08'),
@@ -44,7 +44,7 @@ INSERT INTO products (id, category_id, name, price_cents, stock, created_at) VAL
   (24, 6, '西昊 M57',                 109900,  20, '2025-02-25 16:00:00+08');
 SELECT setval('products_id_seq', 24);
 
-INSERT INTO orders (id, user_id, status, total_cents, created_at) VALUES
+INSERT INTO orders (id, user_id, status, total_cents, created_at) OVERRIDING SYSTEM VALUE VALUES
   ( 1, 1, 'completed', 269800, '2025-02-01 10:00:00+08'),
   ( 2, 1, 'completed',  11900, '2025-03-05 15:30:00+08'),
   ( 3, 2, 'completed', 389800, '2025-02-14 20:00:00+08'),
