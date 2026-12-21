@@ -1,6 +1,7 @@
 -- ============================================================
 -- shop 示例数据库 · PostgreSQL 种子数据
 -- 用法: psql -d shop -f setup/seed.pg.sql
+-- 注意: 表用 GENERATED ALWAYS AS IDENTITY，显式指定 id 需带 OVERRIDING SYSTEM VALUE
 -- ============================================================
 INSERT INTO categories (id, name) OVERRIDING SYSTEM VALUE VALUES
   (1, '键盘'), (2, '显示器'), (3, '鼠标'), (4, '耳机'), (5, '书籍'), (6, '椅子');

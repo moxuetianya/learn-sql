@@ -79,7 +79,7 @@ SELECT NULL + 1;       -- NULL（未知参与运算结果未知）
 | **DML** | Manipulation | `INSERT` `UPDATE` `DELETE` | 15%（11 课）|
 | **DDL** | Definition | `CREATE` `ALTER` `DROP` | 10%（10 课）|
 | **TCL** | Transaction Control | `BEGIN` `COMMIT` `ROLLBACK` | 5%（12 课）|
-| DCL | Control | `GRANT` `REVOKE` | 生产环境 DBA 管 |
+| **DCL** | Control | `GRANT` `REVOKE` | 后端必懂（[23 课](23-DCL权限管理.md)）|
 
 执行顺序（理解 05 课 GROUP BY 的关键）：
 
