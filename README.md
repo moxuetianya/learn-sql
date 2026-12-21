@@ -2,7 +2,7 @@
 
 一个用 **Rust + Axum + SQLite** 搭建的交互式 SQL 学习平台：左边是课程，下方是 SQL 编辑器，写完立刻执行、自动判题。课程内容以 Markdown 文档维护（`docs/lessons/`），既可以在 GitHub 上直接阅读，也可以在 Web 界面里边读边练。
 
-仓库同时收录一套 **SQL 完整教程**（`lessons/`，00–22 共 23 篇，面向 Rust 后端：SQL 语言核心 → 事务与性能 → 数据建模 → sqlx / Diesel / SeaORM / Axum 实战），以及配套的 `setup/` 示例库脚本和两个可运行项目，见文末 [SQL 完整教程](#sql-完整教程)。
+仓库同时收录一套 **SQL 完整教程**（`lessons/`，00–24 共 25 篇，面向 Rust 后端：SQL 语言核心 → 事务与性能 → 数据建模 → sqlx / Diesel / SeaORM / Axum 实战 → 权限与备份恢复），以及配套的 `setup/` 示例库脚本和两个可运行项目，见文末 [SQL 完整教程](#sql-完整教程)。
 
 [课程目录](#课程目录) · [快速开始](#快速开始) · [API 一览](#api-一览) · [开发指南](#开发指南) · [SQL 完整教程](#sql-完整教程)
 
@@ -123,8 +123,8 @@ learn-sql/
 ├── static/
 │   ├── index.html             # 单页前端（含 Markdown 渲染器）
 │   └── style.css
-├── lessons/                   # SQL 完整教程（23 课 Markdown，面向 Rust 后端）
-├── setup/                     # 教程示例库（shop）初始化脚本：SQLite / PostgreSQL
+├── lessons/                   # SQL 完整教程（25 课 Markdown，面向 Rust 后端）
+├── setup/                     # 教程示例库（shop）初始化脚本：SQLite / PostgreSQL / Docker 演练环境
 ├── rust-sqlx-demo/            # 教程 16/17 课配套项目（sqlx + SQLite）
 └── rust-shop-api/             # 教程 20 课综合项目（Axum + sqlx REST API）
 ```
@@ -214,7 +214,7 @@ expected_sql: SELECT ...（单行）
 
 ## SQL 完整教程
 
-> 20 课 · 从零到生产级：SQL 语言核心 → 事务与性能 → 数据建模 → Rust (sqlx / Diesel / SeaORM / Axum) 全栈实战。
+> 25 课 · 从零到生产级：SQL 语言核心 → 事务与性能 → 数据建模 → Rust (sqlx / Diesel / SeaORM / Axum) 全栈实战 → 生产运维（权限 / 备份恢复）。
 > 所有课程围绕一个统一的**电商示例数据库（shop）**展开，学完即可在真实后端项目中落地。
 
 ### 学习路线
@@ -279,6 +279,16 @@ expected_sql: SELECT ...（单行）
 
 > 深入章节回答"为什么"：池为什么这样配、宏到底生成了什么、类型错误从哪读起——适合准备生产部署或技术选型答辩时精读。
 
+#### 运维专题（上线前必读）
+
+| # | 课程 | 主题 | 预计时长 |
+|---|------|------|---------|
+| 23 | [DCL 权限管理](lessons/23-DCL权限管理.md) | GRANT/REVOKE、最小权限、默认权限陷阱、RLS、报错速查、sqlx 映射 | 1.5h |
+| 24 | [备份与恢复](lessons/24-备份与恢复.md) | 误删/损坏/整库丢失的恢复演练、残留 WAL 陷阱、PITR、Rust 备份任务、事故 runbook | 2.5h |
+
+> 补上 [01 课](lessons/01-SQL与关系模型入门.md) 分类表里的 **DCL**，以及「正常跑着出问题时把数据库救回来」。
+> 动手环境用 Docker 一次性容器（PostgreSQL 15，无需 sudo）：`./setup/pg-docker.sh up`，详见 [23 课](lessons/23-DCL权限管理.md)。
+
 ### 环境要求
 
 | 工具 | 用途 | 检查命令 |
@@ -286,6 +296,7 @@ expected_sql: SELECT ...（单行）
 | SQLite ≥ 3.35 | 默认练习环境（零配置） | `sqlite3 --version` |
 | PostgreSQL ≥ 14 | 进阶/生产环境（可选） | `psql --version` |
 | Rust ≥ 1.75 | 阶段五实战 | `cargo --version` |
+| Docker（可选） | 23/24 课 PG 演练环境（`./setup/pg-docker.sh`） | `docker --version` |
 
 ### 快速开始（3 步）
 
