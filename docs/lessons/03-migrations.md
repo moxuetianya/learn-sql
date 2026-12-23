@@ -34,7 +34,7 @@ sqlx migrate run --database-url sqlite:app.db
 sqlx migrate info --database-url sqlite:app.db
 ```
 
-sqlx 会在数据库中创建 `_sqlx_migrations` 表，记录已应用的迁移：
+sqlx 会在**目标数据库内部**（SQLite 即 `demo.db` 文件里、PG 即 `public._sqlx_migrations`）创建 `_sqlx_migrations` 表，记录已应用的迁移（不在代码仓库里，备份/拷贝数据库会一起带走）：
 
 ```sql
 CREATE TABLE _sqlx_migrations (
@@ -51,21 +51,51 @@ CREATE TABLE _sqlx_migrations (
 
 ## 可逆迁移（up / down）
 
-sqlx 支持成对的可逆迁移。`sqlx migrate add -r <name>` 会生成一个目录，内含两个文件：
+sqlx 支持成对的可逆迁移。`sqlx migrate add -r <name>` 会生成两个成对文件：
 
 ```
 migrations/
-└── 20240201000000_add_deleted_at/
-    ├── up.sql      -- ALTER TABLE users ADD COLUMN deleted_at TEXT;
-    └── down.sql    -- ALTER TABLE users DROP COLUMN deleted_at;
+├── 20240201000000_add_deleted_at.up.sql     -- ALTER TABLE users ADD COLUMN deleted_at TEXT;
+└── 20240201000000_add_deleted_at.down.sql   -- ALTER TABLE users DROP COLUMN deleted_at;
 ```
 
 ```bash
 sqlx migrate run    -- 依次执行所有 up.sql
-sqlx migrate revert -- 回滚最近一次迁移，执行对应的 down.sql
+sqlx migrate revert -- 回滚最近一次迁移，执行对应的 down.sql 并删除该版本记录
 ```
 
-这是 **0.7 及以上版本** 的能力（依赖 `.up.sql` / `.down.sql` 后缀）。网上有些资料说"在同一文件里用 `-- migrate:down` 注释写回滚 SQL"，那是 goose、Flyway 等工具的约定，**sqlx 并不支持**。
+这是 **0.7 及以上版本** 的能力（依赖 `.up.sql` / `.down.sql` 后缀）。网上有些资料说"在同一文件里用 `-- migrate:down` 注释写回滚 SQL"，那是 goose、Flyway 等工具的约定，**sqlx 并不支持**。单向 `.sql` 迁移不可 revert；生产回滚优先"向后兼容的旧代码 + 前向修复迁移"。
+
+### 迁移的执行细节
+
+1. 拿迁移锁（PG advisory lock / MySQL `GET_LOCK`；SQLite 无独立锁，靠单写者 + 事务，并发注意 `busy_timeout`）；
+2. 已应用版本跳过；内容与 checksum 不符直接报错；DB 有而迁移集合缺失（二进制比库旧）报 missing migration；
+3. 每条迁移默认与 `_sqlx_migrations` 记账写入在**同一事务**提交，避免执行成功却没记账导致重复执行；
+4. 失败留下 `success = false`（dirty），下次报错需人工确认库状态；
+5. 文件最开头写 `-- no-transaction` 可脱离事务（PG 的 `CREATE INDEX CONCURRENTLY` 等必须如此）。
+
+### 开发时调试迁移
+
+本地未合并前迁移是草稿，可随意改删重置；已合并/已应用到共享环境后冻结，只增不改。
+
+```bash
+rm -f demo.db*                  # ① 删开发库从零重放（验证迁移链可重放）
+sqlx database reset -y          # ② 重置数据库并重跑迁移（仅开发库）
+sqlx migrate revert && sqlx migrate run   # ③ 可逆迁移反复改
+sqlx migrate run --database-url "sqlite:///tmp/mig-test.db?mode=rwc"  # ④ 临时库验证
+```
+
+- 改了已应用文件报 checksum mismatch：本地删库重跑或 revert；共享/生产写新迁移修正；
+- `migrate!()` 是编译期宏，改完迁移文件必须重新编译；
+- 除空库重放外，再拿一份接近线上的旧库验证升级路径；CI 里空库跑全链。
+
+### 从旧系统导入数据
+
+schema 迁移负责建表，**大规模数据导入用独立 ETL 脚本/Job**，不要塞进日常迁移链（写死路径、内嵌二进制失效、长事务占迁移锁）。流程：跑迁移建好表（可加 `staging_*`）→ 导入原始数据（SQLite `ATTACH` + `INSERT SELECT`；PG `\copy`；MySQL `LOAD DATA`）→ 转换（字段映射、枚举归一、时区、单位如元→分、旧 ID 映射、按外键顺序）→ 分批 + 幂等（`ON CONFLICT`）→ 校验行数/金额汇总/约束 → 切流量。小规模一次性数据可直接写迁移（`INSERT ... SELECT` + `ON CONFLICT DO NOTHING`）。dump 里的个人信息不要提交 git。
+
+### 部署与版本对齐
+
+迁移脚本是发布制品的一部分：`migrate!()` 内嵌进二进制启动执行；生产更常见的是流水线显式执行 `sqlx migrate run`（独立 DDL 账号/Job），应用启动只校验版本。推荐顺序：构建 → 测试（空库跑迁移）→ 备份 → 迁移 → 滚动部署应用 → 冒烟。滚动发布要求迁移**向后兼容**（先加列、不立刻删列/加严格约束，expand-contract）；代码版本与数据库版本必须对齐。详细展开见 `lessons/17-Rust-sqlx进阶.md` §5。
 
 ## 本项目的做法：手写极简迁移器
 

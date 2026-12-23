@@ -163,26 +163,143 @@ let (total,): (i64,) = qc.build_query_as().fetch_one(&pool).await?;
 
 ## 5. 迁移工作流：sqlx migrate
 
+### 5.1 为什么需要迁移工作流
+
+没有迁移时，加一张表 / 加一列往往变成"手工连库跑 SQL"：本地、测试、生产各跑一次且细节不同；没人能回答"这个库是什么版本"；上线先发代码还是先改库靠口头约定；回滚时代码回去了 schema 却变了；多人同时改 `init.sql` 合并冲突；种子数据混在 DDL 里，生产根本不能执行。
+
+迁移工作流把 **schema 也当版本化代码**：
+
 ```
-rust-sqlx-demo/
-├── migrations/
-│   ├── 0001_init_shop.sql       ← up 迁移（已含建表+种子）
-│   └── 0002_xxx.sql
+代码仓库（期望状态）  ──迁移文件序列──▶  数据库（实际状态）
+   某次提交的代码        0001 → 0002 → 0003        _sqlx_migrations 记录"跑到哪了"
+```
+
+- 一个变更一个带版本号的文件，按版本号升序**可重放**：空库一路跑到最新 = 完整结构；
+- 每条迁移执行后记账，工具据此判断哪些没跑、历史是否被改；
+- 效果：环境一致（多环境重放同一序列）、可追溯/可审计（git 历史 + 表记录）、可自动化（进 CI/CD）、可协作（文件级变更、合并友好）、可回滚（可逆迁移或反向迁移）、新人/新环境一条命令拉起。
+
+### 5.2 文件命名与 `_sqlx_migrations`
+
+```
+migrations/
+├── 0001_init_shop.sql              # 单向迁移（默认不可 revert）
+├── 0002_create_coupons.sql
+├── 0003_add_coupon_to_orders.up.sql      # 可逆迁移：add -r 生成
+└── 0003_add_coupon_to_orders.down.sql
+```
+
+- 文件名格式 `<数字版本号>_<描述>.sql`（可逆为 `.up.sql`/`.down.sql`），**按版本号数值升序**执行，不是按文件名；版本号重复直接报错。序号和学习项目够用，多人协作推荐时间戳避免撞号。
+- **记账表就在目标数据库里**（SQLite 在 `demo.db`，PG 在 `public._sqlx_migrations`），不是仓库文件：
+
+```sql
+CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+    version        BIGINT PRIMARY KEY,   -- 文件前缀，0001 → 1
+    description    TEXT NOT NULL,        -- 文件名描述
+    installed_on   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    success        BOOLEAN NOT NULL,
+    checksum       BLOB NOT NULL,        -- 整个 .sql 的 SHA-384
+    execution_time BIGINT NOT NULL       -- 纳秒；-1 表示事务提交后未回填
+);
 ```
 
 ```bash
-# CLI 操作（需 sqlx-cli）
-cargo sqlx migrate add create_coupons   # 生成 migrations/0002_create_coupons.sql
-cargo sqlx migrate run                  # 执行未跑过的迁移
-cargo sqlx migrate info                 # 查看状态
+sqlite3 rust-sqlx-demo/demo.db \
+  "SELECT version, description, success, hex(substr(checksum,1,8)), execution_time FROM _sqlx_migrations;"
+```
 
-# 代码内嵌：编译期把迁移打进二进制，启动即迁移
+### 5.3 一次 `migrate run` 做了什么
+
+1. 确保 `_sqlx_migrations` 存在；
+2. **拿迁移锁**：PG advisory lock / MySQL `GET_LOCK`，多实例并发只有一个真正执行，其余等待；SQLite 没有独立锁，靠单写者 + 事务，多进程并发可能 `SQLITE_BUSY`（配 `busy_timeout`）；
+3. 读取已应用 `(version, checksum)` 与迁移列表比对：
+   - 文件内容变了 → **checksum mismatch，拒绝执行**；
+   - DB 里有但迁移集合里找不到（二进制比库旧）→ missing migration 报错；
+   - pending 的按版本号执行，已应用跳过；
+4. 每条迁移**默认与记账写入在同一事务**提交（DDL + `INSERT INTO _sqlx_migrations` 原子），避免执行成功却没记账导致重复执行；
+5. 失败留下 `success = false`（dirty migration），下次会报错，需人工确认库状态，不要盲目重试；
+6. 例外：文件**最开头**写 `-- no-transaction` 可脱离事务（PG 的 `CREATE INDEX CONCURRENTLY` 等必须这样）。
+
+### 5.4 命令与两种接入方式
+
+```bash
+# 安装 sqlx-cli（只装 SQLite 后端）
+cargo install sqlx-cli --no-default-features --features sqlite
+
+cd rust-sqlx-demo        # 读取 .env 的 DATABASE_URL
+cargo sqlx migrate add create_coupons   # 生成 migrations/<版本>_create_coupons.sql
+cargo sqlx migrate add -r add_coupons   # 可逆：生成 .up.sql / .down.sql
+cargo sqlx migrate run                  # 执行未跑过的迁移
+cargo sqlx migrate info                 # 已应用 / 待执行
+cargo sqlx migrate revert               # 回滚最近一个可逆迁移（删 up 记录、跑 down）
+```
+
+> 网上说"同一文件用 `-- migrate:down` 写回滚"是 goose/Flyway 约定，sqlx 不支持；sqlx 只认 `.up.sql`/`.down.sql` 成对文件。且 revert 仅开发/应急方便，生产回滚优先"前向修复 + 向后兼容的旧代码"。
+
+```rust
+// 方式 A：编译期内嵌——SQL 与 checksum 编进二进制，部署自包含，启动即迁移
 sqlx::migrate!("./migrations").run(&pool).await?;
 ```
 
-规则回顾（10 课 §7）：**只增不改**、已合并的迁移文件冻结、可重放（`_sqlx_migrations` 表记录版本）。
+- `migrate!()` 是**编译期宏**：改完迁移必须重新 `cargo build`，运行期不读源目录；
+- 想运行期加载目录可用 `migrate::Migrator::new(Path::new("./migrations")).await?`（容器带目录时）；
+- **方式 B（生产常见）**：部署流水线显式 `sqlx migrate run`（独立账号有 DDL 权限、可审批/重试），应用启动只校验版本（比对新二进制迁移版本与 `_sqlx_migrations`，或只读跑 `run()` 做 checksum/missing 校验，无 pending 时几乎零开销）。理由：迁移放进应用启动会让启动时间不可控、失败变崩溃重启循环、应用账号常不愿给 DDL 权限。单实例小项目用方式 A 完全够用。
 
-> `migrate!()` 启动自动迁移在**单实例部署**很爽；多实例并发启动会抢迁移锁（sqlx 已处理：获取锁失败会等待），但生产更常见做法是部署流水线里显式 `sqlx migrate run`，应用启动只校验版本。
+### 5.5 开发时写错迁移怎么调试
+
+分阶段：**本地未合并 = 草稿，随便改删重置**；**已合并/已应用到共享环境 = 冻结，只增不改**。
+
+```bash
+# ① 最干脆：删开发库从零重放（同时验证迁移链可重放）
+rm -f rust-sqlx-demo/demo.db*
+cargo run
+# ② sqlx-cli 重置（毁灭性，仅开发库）
+sqlx database reset -y
+# ③ 可逆迁移：改 up/down 后 revert/run
+cargo sqlx migrate revert && cargo sqlx migrate run
+# ④ 独立临时库验证，不污染主库
+cargo sqlx migrate run --database-url "sqlite:///tmp/mig-test.db?mode=rwc"
+```
+
+- 已应用文件被改报 checksum mismatch：开发库删库重跑或 revert 后改；共享/生产新增迁移修正（fix-forward）。
+- 失败留下 dirty 记录时先查库状态，本地删库最省事。
+- 除了"空库重放"，再拷一份**接近线上的旧库**验证升级路径；CI 里从空库跑全部迁移能抓住依赖本地手工状态的迁移。
+- 别只把 SQL 粘进 `psql`/`sqlite3` 验证——事务包装、`PRAGMA`、`-- no-transaction` 只有走迁移器才一致。
+
+### 5.6 常见场景写法
+
+| 场景 | 要点 |
+|---|---|
+| 新增表 | `CREATE TABLE IF NOT EXISTS ...`，一个迁移一个主题 |
+| 加列 / 加索引 | 新列可空或带默认值（旧代码插入不受影响）；PG 大表 `CREATE INDEX CONCURRENTLY` + `-- no-transaction`；SQLite 不支持 `ADD COLUMN IF NOT EXISTS`，用 `PRAGMA table_info` 或依赖迁移系统只跑一次 |
+| 数据回填 | 小表可直接 SQL；大表分批提交，别长事务锁表 |
+| 重命名 / 改类型 / 删列 | **expand-contract**：加新列 → 双写 → 回填 → 只读写新列 → 删旧列，每步独立迁移+独立发布，滚动发布期新旧实例都能跑；SQLite 改约束要 12-step 重建表 |
+| 约束变更 | 先清脏数据 → 加 `NOT NULL`/`UNIQUE`/外键；PG 可 `DROP/ADD CONSTRAINT`，SQLite 常需重建 |
+| 种子数据 | 与 schema 迁移分开；仅必须存在的系统数据进迁移并用 `ON CONFLICT DO NOTHING` |
+| 多环境 / 测试 | 同一套迁移换 `DATABASE_URL`；集成测试空库跑全链验证可重放 |
+| 外部/旧系统导入 | 见下节 |
+
+### 5.7 从旧系统导入数据
+
+区分 **schema 迁移** 和 **数据导入 / ETL**：大规模导入不建议塞进日常迁移链（写死文件路径、二进制内嵌失效、长事务占迁移锁），更稳的是"迁移建表 + 独立 ETL 任务一次性导入"。
+
+- **小规模一次性**可直接写迁移：SQLite `ATTACH DATABASE 'legacy.db' AS legacy; INSERT INTO users ... SELECT ... FROM legacy.users ... ON CONFLICT DO NOTHING;`；PG 用 `\copy`（客户端本地文件）灌进 staging 表再 `INSERT ... SELECT` 转换。
+- **大规模/复杂转换**：先跑 schema 迁移（可加 `staging_*` 表）→ 导入原始数据 → 转换写入正式表（字段映射、枚举归一化、时区、单位如元→`price_cents`、旧 ID→新 ID 映射、按外键顺序插）→ **分批 + 幂等**（唯一键 + `ON CONFLICT`，失败可重跑）→ 校验行数/金额汇总/约束 → 切流量。
+- 旧系统 dump 常含个人信息，不要提交 git。
+
+### 5.8 部署时迁移是发布的一部分
+
+迁移脚本与代码是同一版本化制品：内嵌方式随二进制发布；外部方式随发布包/镜像由流水线执行。推荐流水线：
+
+```
+构建 → 测试(空库跑迁移) → 备份生产库 → sqlx migrate run → 滚动部署应用 → 冒烟测试
+```
+
+- 代码版本 ↔ 数据库版本必须对齐：流水线跑迁移用独立 DDL 账号/Job（K8s Job 或 initContainer）；应用启动只校验版本。
+- **向后兼容**：滚动发布期间旧实例还在跑，先加列不立刻删列/加严格约束（expand-contract）。
+- **回滚**：优先代码回滚 + 前向修复迁移；`revert` 少用于生产；发布前备份（SQLite 拷贝/`.backup`，PG 快照）。
+- 大迁移拆出发布路径单独跑，避免部署超时锁表。
+
+> 常见坑补充：改了迁移文件没重新编译、改历史迁移导致 checksum 不一致、同版本号文件并存、`-- no-transaction` 没放文件最开头、迁移依赖本地手工状态。
 
 ## 6. 连接池调优与泄漏排查
 
