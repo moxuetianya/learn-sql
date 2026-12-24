@@ -251,6 +251,30 @@ fn list_products(
 | 学习曲线 | 陡（文档阅读量 ×3）| 平缓（会 SQL 就会大半）|
 | 适合 | 静态重逻辑、强约束团队 | 绝大多数后端（本教程主线）|
 
+### 8.1 为什么直觉上"diesel 并不比 sqlx 好用"？
+
+不是 diesel 全面落后，而是两者目标不同：diesel 想把 SQL 表达成类型系统 DSL，代价是 **schema.rs 生成步骤 + DSL 表达力边界**；sqlx 想把 SQL 当一等公民，异步、裸 SQL、动态查询更顺手。
+
+diesel 真正比 sqlx 强的地方：
+
+- **完全离线编译校验**：DSL 对照仓库里的 `schema.rs` 编译期检查，`cargo build` 不连数据库（sqlx 宏要靠实时库或 `.sqlx/` 离线缓存 + `cargo sqlx prepare`）。
+- **DSL 强类型重构友好**：表/列/类型都是 Rust 类型，改列名编译器全找出；sqlx 运行期 `query_as` 无此保护（`query!` 宏虽有，但依赖实时 schema/缓存）。
+- **同步 API 成熟直接**：同步程序/CLI/批处理天然合适，`diesel-async` 提供异步版。
+- **ORM 化能力更全**：associations、`belonging_to`、`AsChangeset`（只更新改动字段）、derive 减少 CRUD 样板；sqlx 只是 SQL 执行器，这些要自己写 SQL + `FromRow`。
+
+diesel 的明显代价（也是它通常更重的原因）：
+
+| 痛点 | 说明 |
+|---|---|
+| `schema.rs` 维护 | 改库结构要 `diesel print-schema` 更新，忘更新就编译报错或漂移；sqlx 无此步骤 |
+| DSL 学习成本 | 复杂表达式/子查询/自连接易撞泛型和生命周期，报错长；sqlx 直接写可粘贴到客户端的 SQL |
+| 动态 SQL 难写 | `BoxedQuery`/trait 组合繁琐；sqlx `QueryBuilder` 直接 |
+| 复杂 SQL/报表 | 窗口函数、CTE、`INSERT ... SELECT` 等 DSL 难表达，常退回 `sql_query`（不做编译期校验，等于运行期 SQL） |
+| 编译时间长 | 大量泛型宏展开，项目大时增量编译慢 |
+| 异步 | 原生阻塞，tokio 中需 `diesel-async`/`spawn_blocking` |
+
+选型结论：**异步服务 + SQL 密集 + 复杂查询/动态筛选多 + 团队 SQL 熟 → sqlx**；**偏好类型安全 DSL、不写裸 SQL、同步/CLI、已有 diesel 生态、schema 变动频率可控 → diesel**；需要完整 ORM 模型可看 SeaORM（19 课）。diesel 的优势要真正用上 DSL/derive/关联体系并愿意维护 `schema.rs` 才体现出来。
+
 ## 9. 常见坑
 
 | 坑 | 说明 |
