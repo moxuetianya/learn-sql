@@ -269,6 +269,37 @@ let rows: Vec<Product> = sqlx::query_as(
 - `QueryBuilder` 里 `push()` 的只能是受控片段/白名单标识符（`ORDER BY` 列名、`ASC/DESC` 不能绑参），值一律 `push_bind()`；
 - 不管哪种 API，运行期都是同一套绑定协议；`query_as` 和 `QueryBuilder` 都不做编译期校验，列名/类型写错都是执行时报错。
 
+### 4.2 分页性能：`OFFSET` 与 keyset 游标
+
+上面 QueryBuilder 示例用的是 `LIMIT ? OFFSET ?`，小数据够用，浅分页也没问题；但深分页会随 offset 线性变慢，需要理解成本：
+
+| 方式 | SQL 形态 | 有匹配索引时成本 | 深分页 | 跳页 |
+|---|---|---|---|---|
+| `OFFSET/LIMIT` | `ORDER BY ... LIMIT 20 OFFSET 100000` | `O(offset + limit)`：B+ 树定位 `O(log N)` 后仍要沿索引数过/跳过 offset 条 | 慢（线性） | 支持 |
+| keyset / cursor | `WHERE (sort_key, id) < (?, ?) ORDER BY sort_key, id LIMIT 20` | `O(log N + limit)`：索引定位起始点 + 顺序读 limit 条 | 与页深无关 | 不支持任意跳页 |
+| 无匹配索引 | 任意 | 全表扫 + 排序 `O(N log N)` / top-N `O(N)` | 很慢 | 支持但慢 |
+| 精确 `COUNT(*)` | `SELECT COUNT(*) ...` | `O(N)`（index-only scan 仍是遍历索引） | — | — |
+
+要点：
+
+- **keyset 游标分页**不是数据库 `DECLARE CURSOR`，而是把上一页最后一行的排序键值作为游标传回：
+
+```sql
+-- 第一页：SELECT id, name, created_at FROM products ORDER BY created_at DESC, id DESC LIMIT 20
+-- 下一页：
+SELECT id, name, created_at
+FROM products
+WHERE (created_at, id) < ('2026-12-20 10:00:00', 12345)
+ORDER BY created_at DESC, id DESC
+LIMIT 20;
+```
+
+- 排序键必须**稳定且唯一**：用 `(created_at, id)` / `(price_cents, id)` 这类复合游标；只按非唯一列排序会漏行/重行；
+- 必须有与 `WHERE + ORDER BY` 列顺序匹配的复合索引（如 `(created_at DESC, id DESC)`），否则仍退化为全表扫+排序，不是 `O(log N)`；非覆盖索引还要回表随机 IO，可用覆盖索引缓解；
+- `log N` 是 B+ 树深度，通常很小（百万行 3~4 层）；真正容易忽略的是**深 offset 的线性跳过**、**没有匹配索引**、**`COUNT(*)` 线性成本**、更多索引带来的写入/存储开销；
+- 深分页接口建议：不返回精确 total（用 `LIMIT n+1` 判断是否还有下一页、缓存/近似估算 total）、深翻页改 keyset、`EXPLAIN ANALYZE`（13 课）验证计划；分页参数要限制 `per_page` 上限（20 课 §5）；
+- keyset 分页的取舍：不能随机跳页（适合加载更多/无限滚动）、翻页期间数据变动得到的是当前数据的稳定切片而非事务级快照、游标需编码/签名防止篡改。
+
 ## 5. 迁移工作流：sqlx migrate
 
 ### 5.1 为什么需要迁移工作流

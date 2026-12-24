@@ -213,6 +213,8 @@ curl "localhost:3000/api/products?min=50000&max=150000&q=Pro"
 # {"items":[Razer Viper V2 Pro / Keychron Q1 Pro / Logitech G Pro X],"total":3,...}
 ```
 
+> 本接口是 `LIMIT/OFFSET` 分页：浅分页没问题；数据量大后深分页 `O(offset+limit)`、精确 `COUNT(*)` 也线性变慢。深分页方案（keyset 游标 `O(log N+limit)`、`LIMIT n+1` 判断下一页、消除 total 或缓存）见 17 课 §4.2。
+
 ## 6. 详情接口：JOIN + LEFT JOIN 聚合计数
 
 ```sql
