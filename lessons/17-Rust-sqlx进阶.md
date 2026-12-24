@@ -161,6 +161,46 @@ let (total,): (i64,) = qc.build_query_as().fetch_one(&pool).await?;
 
 > 抽象建议：把 WHERE 片段构造封装成 `fn push_filters(qb: &mut QueryBuilder<DB>, f: &Filters)`，主查询与计数查询复用，避免两处漂移。
 
+### 4.1 `query_as` 与 `QueryBuilder` 怎么选
+
+先澄清一个常见误解：**`query_as`（运行期函数版）同样支持 `.bind()`**，返回的也是 `QueryAs` 执行器：
+
+```rust
+let user: Option<User> = sqlx::query_as("SELECT * FROM users WHERE id = ?")
+    .bind(id)
+    .fetch_optional(&pool)
+    .await?;
+
+let rows: Vec<Product> = sqlx::query_as(
+    "SELECT id, name, price_cents FROM products WHERE category_id = ? AND price_cents >= ?",
+)
+.bind(cat_id)
+.bind(min_price)      // 顺序与占位符一致（SQLite/MySQL `?`，PG `$1,$2`）
+.fetch_all(&pool)
+.await?;
+```
+
+两者的本质区别不是"能不能绑参数"，而是 **SQL 文本是静态固定还是运行时拼接**：
+
+| 维度 | `query_as` / `query_as!` | `QueryBuilder` |
+|---|---|---|
+| SQL 是否固定 | 固定（字面量） | 运行时拼装 |
+| 编译期校验 | `query_as!` 有；`query_as` 无 | 无 |
+| 参数绑定 | `.bind()` / 宏参数 | `push_bind()` |
+| 动态条件/排序/批量插入 | 不方便，容易退化成 `format!` 拼串（注入风险） | 强项 |
+| 拼接逻辑与绑定顺序 | 手写，需人工对齐 | `push` + `push_bind` 天然同步 |
+| 预编译语句/计划缓存 | 固定 SQL 复用最好 | SQL 形状多则缓存命中差 |
+| 可读性与 review | 直接 | 需追踪分支拼出的完整 SQL |
+| 分页计数复用 | SQL 要复制 | 过滤构造可复用 |
+
+选型：
+
+- **固定 SQL** → 优先 `query_as!` 宏（编译期校验），其次 `query_as` + `.bind()`；
+- **SQL 结构本身会变**（可选筛选、动态排序、批量插入、动态 `IN`）→ `QueryBuilder`；
+- 只有单个可选条件时，静态 SQL + 技巧（如 `($1 IS NULL OR col = $1)`）往往比动态拼接更简单、缓存更友好；
+- `QueryBuilder` 里 `push()` 的只能是受控片段/白名单标识符（`ORDER BY` 列名、`ASC/DESC` 不能绑参），值一律 `push_bind()`；
+- 不管哪种 API，运行期都是同一套绑定协议；`query_as` 和 `QueryBuilder` 都不做编译期校验，列名/类型写错都是执行时报错。
+
 ## 5. 迁移工作流：sqlx migrate
 
 ### 5.1 为什么需要迁移工作流
