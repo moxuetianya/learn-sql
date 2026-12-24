@@ -226,6 +226,38 @@ let rows: Vec<(i64, String)> =
 
 > 编译期安全不能只看星级：sqlx 宏强在编译期连真实库校验 SQL/列/类型/可空性，但只覆盖宏版查询、依赖编译时 schema 或 `.sqlx/` 缓存同步；diesel 强在 DSL 静态全覆盖、完全离线，但需维护 `schema.rs`；SeaORM 偏运行期拼装。维度拆解见 17 课 §1.2，取舍见 18 课 §8.1。
 
+### 9.1 与 Java 生态对照
+
+| Rust | Java 生态对应 | 定位与差异 |
+|---|---|---|
+| **sqlx** | **Jdbi / MyBatis**（SQL-first）+ 部分 jOOQ | 自己写 SQL，库负责绑定/映射；Java 的 MyBatis/Jdbi 默认运行时才校验 SQL，sqlx 宏把列/类型/可空性检查前移到编译期 |
+| **diesel** | **jOOQ**（+ Flyway/Liquibase 做迁移） | 从 schema 生成类型安全 DSL、编译期校验；jOOQ 通过 Maven/Gradle 插件生成 Java 类，方言与复杂 SQL 更成熟但更重 |
+| **SeaORM** | **JPA / Hibernate（轻量版）+ Spring Data JPA 的便利** | Entity/ActiveModel、关系、CRUD；比 Hibernate 少了二级缓存、脏检查、JPQL、自动按方法名派生 Repository 等重型机制 |
+| **迁移工具** sqlx-cli / diesel-cli / sea-orm-cli | **Flyway / Liquibase** | 都是版本+校验和+记录表；Flyway/Liquibase 更成熟（baseline、repeatable、Java migration、审计 hook 等） |
+
+关键差异：
+
+| 维度 | Rust（sqlx / diesel / SeaORM） | Java（JdbcTemplate/Jdbi/MyBatis/jOOQ/Hibernate） |
+|---|---|---|
+| 编译期安全 | sqlx 宏 / diesel DSL 很强；SeaORM 中等 | jOOQ 很强；MyBatis/Jdbi 弱（运行期）；Hibernate JPQL 多为启动/运行期校验 |
+| 异步/并发 | tokio 原生异步（sqlx/SeaORM 异步，diesel 配 diesel-async） | 传统 JDBC 阻塞（Java 21 虚拟线程缓解）；R2DBC 异步生态较小 |
+| 运行时开销 | 无 GC、单二进制、启动快、内存小 | JVM 启动/内存较高；Hibernate 反射/代理开销；jOOQ/Jdbi 开销低 |
+| 开发效率/样板 | CRUD 手写 SQL 或 ActiveModel；宏映射省 RowMapper | Spring Data JPA 样板极省、生态丰富（Lombok/Spring） |
+| 事务 | 显式 `tx`/`conn.transaction`/`db.begin`，无 AOP 魔法 | Spring `@Transactional` 声明式（注意自调用失效等代理坑）；JTA 成熟 |
+| 连接池/监控 | sqlx pool；监控需自己接 | HikariCP 标配，Actuator/指标完善 |
+| 迁移 | 版本+checksum+回滚基本够用 | Flyway/Liquibase 非常成熟 |
+| 生态/人才 | 新、迭代快、社区较小但活跃 | 二十多年积累，国内后端主流 |
+| 学习曲线 | sqlx 平缓；diesel 陡；SeaORM 中 | MyBatis/JdbcTemplate 平缓；jOOQ 中；Hibernate 体系大 |
+
+同一需求“按条件分页查商品”的写法对照：
+
+- **Java 主流**：Spring Data JPA 派生方法 / Specification / Querydsl / MyBatis XML 动态 `<if>`；
+- **sqlx**：`QueryBuilder` + `push_filters`（固定查询用 `query_as!` 宏）；
+- **diesel**：`BoxedQuery` 动态拼条件，复杂报表退回 `sql_query`；
+- **SeaORM**：`Product::find().filter(Column::CategoryId.eq(...))`，最接近 Spring Data JPA/ActiveRecord。
+
+取舍：Java 强在**成熟度与工程化**（JPA、Flyway、Spring 事务、HikariCP、监控、人才），适合 CRUD 密集后台系统，代价是 JVM 开销和框架复杂度；Rust 强在**编译期安全、异步原生、低内存、单二进制、性能确定性**，代价是 ORM 层不如 Hibernate 全面、样板略多、diesel 有学习成本。常见映射：企业 Java 栈 → JPA/MyBatis + Flyway；jOOQ 思路 → diesel；SQL 为核心 + 异步微服务 → sqlx；Rust 里的轻量 ORM → SeaORM。
+
 ## 10. 常见坑
 
 | 坑 | 说明 |
