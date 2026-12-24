@@ -96,6 +96,26 @@ let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
 - 两者底层执行语义一致（`fetch_one`/`fetch_optional`/`fetch_all`、参数绑定、`.bind` 与宏参数），共享受 `DATABASE_URL`/`.sqlx/` 离线缓存约束。
 - 宏参数必须是编译期常量字符串；动态 SQL（筛选/排序/分页）只能走 QueryBuilder 或运行期 `query_as` + `.bind()`。
 
+### 1.2 编译期安全的维度与边界
+
+“编译期安全”不是单一指标，拆成几个维度看：
+
+| 维度 | diesel（DSL + schema.rs） | sqlx 宏 `query!/query_as!` | sqlx 运行期 API / QueryBuilder | SeaORM |
+|---|---|---|---|---|
+| 查询表达式类型安全 | ★★★ 表达式对照 `schema.rs` 静态校验，不连库 | —（不拼表达式） | 无 | ★★ 列枚举/部分泛型类型，拼装多为运行期 |
+| SQL 语法/列/类型/可空性 对照真实 schema | ★★ DSL 构造保证，不校验任意 SQL；`sql_query` 无校验 | ★★★ 编译期连真实库 prepare，校验 SQL、列、绑定参数类型、输出类型、可空性 | 无 | 实体/模型字段靠 SQL，构建器不校验真实 schema |
+| 覆盖范围 | 所有 DSL 查询；退回 `sql_query` 失效 | 仅宏版查询；运行期 `query_as`/`QueryBuilder` 不受保护 | 无 | 取决于 entity query；raw SQL 无 |
+| 是否需要外部数据库 | 否，靠提交的 `schema.rs` | 需要编译期库或 `.sqlx/` 离线缓存 | 否 | 否（实体需与库同步） |
+| 漂移风险 | `schema.rs` 与真实库不同步 → 编译过、运行错 | `.sqlx` 缓存或编译时库版本过期 → 编译过、运行错；CI 用 `cargo sqlx prepare --check` 守门 | 运行期才暴露 | entity 与库可能不同步 |
+
+sqlx 宏强在**直接拿真实数据库 prepare 编译期 SQL**，能挡住语法错、表/列名错、输出与参数类型不匹配、可空性（推导成 `Option<T>`）；前提是迁移已应用到开发库或 CI 临时库。它有三个边界：
+
+1. **只覆盖宏版查询**：`query_as::<_, T>`、`query`、`QueryBuilder` 都不校验；动态筛选/排序只能用 QueryBuilder，这部分退回运行期。宏用得越全，整体保障越高。
+2. **校验的是编译时 schema 快照**：发布后库结构被误改，或 `.sqlx/` 没随 SQL/迁移更新，编译能过但运行时报错；CI 流程：起临时库 → 跑迁移 → `cargo sqlx prepare --check` → `SQLX_OFFLINE=true cargo build`。
+3. **只校验 SQL 与类型，不校验运行时数据问题**：唯一约束、CHECK、死锁、空结果、业务逻辑错误，diesel 和 sqlx 都要运行时才发现。
+
+综合结论（前提：迁移已应用/缓存同步）：**diesel DSL（静态全覆盖）≈ sqlx 宏（真实 SQL 全覆盖，但仅限宏查询）> SeaORM**。真正决定安全性的不是选哪个库，而是用法：sqlx 尽量把静态查询写成宏并守住 `.sqlx` 缓存，diesel 守住 `schema.rs` 同步，两边都不让 dynamic/raw SQL 绕过检查。
+
 ## 2. 离线模式：CI 不连库也能编译
 
 CI/构建机没有数据库怎么办？`cargo sqlx prepare` 把所有宏的校验结果缓存到 `.sqlx/` 目录：

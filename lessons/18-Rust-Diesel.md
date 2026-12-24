@@ -243,7 +243,7 @@ fn list_products(
 
 | 维度 | Diesel | sqlx |
 |------|--------|------|
-| 类型安全 | ★★★ 表达式树全编译期 | ★★ 宏校验（或运行时）|
+| 类型安全 | ★★★ 表达式树全编译期（对照 schema.rs） | ★★★ 宏版对照真实库校验 SQL/类型（仅宏查询；运行期 API 无校验）|
 | 写原生 SQL | 不便（要用 `sql_query` 逃生舱）| 原生体验 |
 | 动态查询 | boxed 可用但繁琐 | QueryBuilder 自然 |
 | 异步 | diesel-async（第二公民）| 原生 async |

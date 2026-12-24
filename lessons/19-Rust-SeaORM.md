@@ -216,13 +216,15 @@ let rows: Vec<(i64, String)> =
 | | sqlx | Diesel | SeaORM |
 |---|---|---|---|
 | 抽象层级 | SQL 直写 | DSL→SQL | 实体→SQL |
-| 类型安全 | 宏校验 | ★★★ 表达式树 | ★★ 实体列 |
+| 类型安全 | ★★★ 宏版对照真实库校验 SQL/类型（仅宏查询；运行期 API 无校验） | ★★★ 表达式树对照 schema.rs 静态校验 | ★★ 实体列/查询拼装多为运行期 |
 | 异步 | ✅ | diesel-async | ✅（基于 sqlx）|
 | 关系/预加载 | 手写 JOIN | join DSL | `find_with_related` |
 | 迁移 | sqlx-cli | diesel-cli | sea-orm-cli（兼容）|
 | 原生 SQL 逃生 | 本体 | 较差 | 好（raw_sql）|
 | 心智负担 | 低 | 高 | 中 |
 | 教程建议 | 必学（主线）| 理解思想 | 上手即会（有 ActiveRecord 经验 30 分钟）|
+
+> 编译期安全不能只看星级：sqlx 宏强在编译期连真实库校验 SQL/列/类型/可空性，但只覆盖宏版查询、依赖编译时 schema 或 `.sqlx/` 缓存同步；diesel 强在 DSL 静态全覆盖、完全离线，但需维护 `schema.rs`；SeaORM 偏运行期拼装。维度拆解见 17 课 §1.2，取舍见 18 课 §8.1。
 
 ## 10. 常见坑
 
