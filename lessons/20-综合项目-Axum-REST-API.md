@@ -59,6 +59,56 @@ HTTP 响应（Json<DTO>）
 2. **SQL 与 DTO 就近对齐**（本课体量不分 repo 层；超过 ~5 张表的业务再加 `repo/` 层）；
 3. **main.rs 只组装**：改业务永远不进 main。
 
+### 2.1 DTO 与 repo 层是什么
+
+**DTO = Data Transfer Object（数据传输对象）**：专门在接口/层之间传递数据的结构体，不必等数据库表结构。常见分三类：
+
+```rust
+// 行模型（Entity，贴表结构）
+#[derive(sqlx::FromRow)]
+struct ProductRow { id: i64, name: String, price_cents: i64, stock: i64, created_at: String }
+
+// 请求 DTO（只接收允许客户端传的字段）
+#[derive(serde::Deserialize)]
+struct CreateProductReq { name: String, price_cents: i64, stock: i64 }
+
+// 响应 DTO（控制对外暴露的字段/格式）
+#[derive(serde::Serialize)]
+struct ProductResp { id: i64, name: String, price_cents: i64, in_stock: bool }
+```
+
+为什么不让数据库行直接当 API 返回：**安全**（避免泄露 `password_hash`/`role`，防 mass assignment，例如客户端偷偷多传 `role: admin`）、**解耦**（返回字段名、单位、嵌套形状可与表不同；改表不必然改 API）、**校验**（请求 DTO 承载字段校验，与数据库约束互补）。本课 `models.rs` 把行映射和请求/响应 DTO 放一起（项目小图省事）；严格可分 `entity`/`dto` 并用 `impl From<ProductRow> for ProductResp` 转换。
+
+> Entity = 贴数据库；Domain = 业务概念（可能由多表拼出）；DTO = 跨边界传输的数据形状（HTTP JSON、RPC、MQ 等）。
+
+**repo 层 = Repository（仓储）层**：业务层与 SQL 之间的一层封装，用 trait 描述"数据访问能做什么"，实现隐藏"SQL 怎么写"：
+
+```rust
+#[async_trait]
+pub trait ProductRepo: Send + Sync {
+    async fn find_by_id(&self, id: i64) -> Result<Option<ProductRow>, sqlx::Error>;
+    async fn list(&self, filter: &ProductFilter) -> Result<(Vec<ProductRow>, i64), sqlx::Error>;
+}
+
+pub struct PgProductRepo { pool: PgPool }
+
+#[async_trait]
+impl ProductRepo for PgProductRepo {
+    async fn find_by_id(&self, id: i64) -> Result<Option<ProductRow>, sqlx::Error> {
+        sqlx::query_as::<_, ProductRow>("SELECT * FROM products WHERE id = ?")
+            .bind(id).fetch_optional(&self.pool).await
+    }
+    // ...
+}
+```
+
+调用链从 `handler ──直接写 SQL──▶ DB` 变成 `handler ──trait──▶ Repo（实现里写 SQL）──▶ DB`。解决的问题：业务与 SQL 解耦、相同查询集中一处、可 mock/fake 做单元测试（不连库）、可替换实现/加缓存。代价：每个表都要 trait+impl 的样板，async trait 有 `#[async_trait]`/`Send+Sync`/`Arc<Pool>` 噪音；**跨 repo 事务最麻烦**（要么方法接受 `&mut Transaction` 与具体 DB 耦合，要么引入 UnitOfWork）；小项目只是把查询包一层。所以采用务实门槛：**几表 CRUD 直接用带 `&Pool` 的普通函数，约超过 5 张表/查询复用多/需 mock 测试时再引入 trait-based `repo/`**（详见 `docs/lessons/02-repository-pattern.md`）。
+
+```text
+HTTP JSON ──▶ CreateProductReq (DTO) ──▶ handler/service ──▶ repo trait ──▶ SQL
+                ProductRow (Entity) ──From──▶ ProductResp (DTO) ──▶ HTTP JSON
+```
+
 ## 3. 统一错误处理（17 课 §3 的完整落地）
 
 ```rust
