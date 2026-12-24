@@ -228,7 +228,7 @@ cargo run     # 自动建 demo.db + 跑迁移 + 四组演示（basics/params/tx/
 | 坑 | 说明 |
 |---|---|
 | SQLite 忘开外键 | `SqliteConnectOptions::foreign_keys(true)`，否则约束全部失效 |
-| 池里 acquire 后泄漏 | 手动 `pool.acquire()` 要显式 drop；推荐 `fetch_*(&pool)` 风格自动归还 |
+| 池里 acquire 归还问题 | 局部 `PoolConnection` 在 return/`?`/panic/作用域结束时会自动 drop 归还，无需手动 drop；需要**提前释放**（后面有长 await/循环）时才 `drop(conn)`；真正泄漏来自 `detach()`/`leak()`/`mem::forget` 或把连接存进长生命周期结构体；推荐 `fetch_*(&pool)` 风格 |
 | 事务里用 `&pool` | 变成另一个连接、另一个事务；事务内一律 `&mut *tx` |
 | `fetch_one` 查列表 | 期望多行却用 fetch_one → 只拿一行或 RowNotFound |
 | 把 enum 当 String 存还无 CHECK | 脏值入库后在 enum 反序列化处爆炸，两头都加（10 课 CHECK + Rust enum）|

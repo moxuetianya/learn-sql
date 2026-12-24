@@ -464,11 +464,30 @@ let pool = SqlitePoolOptions::new()
     .connect_with(opts).await?;
 ```
 
-池耗尽的三大原因排查：
+池耗尽的常见原因排查：
 
-1. **泄漏**：手动 `pool.acquire()` 后没 drop（`fetch_*(&pool)` 风格天然不泄漏）；
+1. **连接未归还/被长期占用**：`PoolConnection` 实现了 `Drop`，局部变量在提前 `return`、`?` 传播错误、panic、future 被取消、作用域结束时都会自动 drop 并归还连接池，**不需要为了 return 手动 `drop(conn)`**。真正的问题来自：
+   - 把 `PoolConnection` 存进 `static`/全局缓存/长驻结构/后台任务，不 drop 就一直占着；
+   - 显式 `conn.detach()` / `conn.leak()` 或 `std::mem::forget(conn)`（`leak` 会泄漏内存，正常业务别用）；
+   - 不是泄漏但更常见：持有 `conn` 做长 await、外部 HTTP、循环里同时持有多个连接 → 连接被占满导致 `PoolTimedOut`；
+   - `drop(conn)` 的正确用途是**提前归还**（比作用域结束更早），例如查询完、后面要 await 慢操作前先释放，或者循环里显式缩窄作用域；推荐 `fetch_*(&pool)` 直接传 `&Pool`，内部自动 acquire/归还；
+   - `Transaction` 未 commit/rollback 离开作用域会自动 rollback 并归还连接，不会泄漏但语义要注意；
 2. **慢查询占坑**：一个 5s 查询 × 并发 20 = 池 20 个连接全占 → EXPLAIN（13 课）；
 3. **事务跨 await 挂太久**：`tx` 活着就占连接，事务里调外部 HTTP = 池慢慢干涸（12 课规范）。
+
+```rust
+let mut conn = pool.acquire().await?;
+let rows = sqlx::query_as::<_, User>("SELECT ...").fetch_all(&mut *conn).await?;
+drop(conn);                 // 后续有慢操作/长 await 时，提前归还连接
+call_external_api().await;  // 避免连接被白白占用
+```
+
+```rust
+let conn = pool.acquire().await?;
+if bad {
+    return Err(...);        // ✅ 局部变量离开作用域自动 drop → 归还连接池，无需 drop(conn)
+}
+```
 
 监控：`pool.size()`（当前连接数）、`pool.num_idle()`（空闲数）打点上报。
 
