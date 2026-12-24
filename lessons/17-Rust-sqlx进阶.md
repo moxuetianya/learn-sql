@@ -48,6 +48,54 @@ let s = sqlx::query!(
 
 宏参数必须是编译期常量字符串。需要动态拼（分页、动态排序、可选筛选）→ 用下一节 QueryBuilder。
 
+### 1.1 四个 API 的区别：`query` / `query_as` / `query!` / `query_as!`
+
+两组对比：运行期版（不校验 SQL，返回类型/映射方式不同）与宏版（编译期连库校验，输出类型来源不同）。
+
+```rust
+// query：返回数据库原始 Row，手动取列
+let row = sqlx::query("SELECT id, username FROM users WHERE id = ?")
+    .bind(id).fetch_one(&pool).await?;
+let name: String = row.try_get("username")?;
+
+// query_as：返回你指定的 FromRow 类型，自动整行映射
+#[derive(sqlx::FromRow)]
+struct User { id: i64, username: String }
+let user: User = sqlx::query_as::<_, User>("SELECT id, username FROM users WHERE id = ?")
+    .bind(id).fetch_one(&pool).await?;
+
+// query!：匿名结构体，字段名 = 查询输出列名，类型/可空性由数据库推导
+let user = sqlx::query!("SELECT id, username FROM users WHERE id = ?", id)
+    .fetch_one(&pool).await?;
+println!("{} {}", user.id, user.username);
+
+// query_as!：使用你显式定义的 struct（不经过 FromRow，宏展开成 struct 字面量）
+#[derive(Debug)]
+struct Account { id: i64, username: String }
+let user = sqlx::query_as!(
+    Account, "SELECT id, username FROM users WHERE id = ?", id
+).fetch_one(&pool).await?;
+
+// 单列值：query_scalar / query_scalar!
+let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+    .fetch_one(&pool).await?;
+```
+
+| API | 编译期检查 | 输出类型 | 映射机制 | 典型用途 |
+|---|---|---|---|---|
+| `query` | 无 | 原始 Row | 手动 `try_get("col")` / `get(0)` | 临时查询、动态取列 |
+| `query_as` | 无 | 你指定的 `O: FromRow` | `FromRow` trait（支持 `rename`/`default`/`skip`、按位置元组） | 常规业务查询但无编译期 SQL 校验 |
+| `query!` | 有 | 匿名 struct | 宏按列名生成字段 | 函数内临时查询、快速原型 |
+| `query_as!` | 有 | 具名 struct / 元组 | 宏展开 struct 字面量（**不使用 `FromRow`**） | 返回命名类型的业务查询（最常用） |
+| `query_scalar` / `query_scalar!` | 后者有 | 单列值 | — | `COUNT(*)`、单字段 |
+
+`query!` 与 `query_as!` 的关键差异：
+
+- **`query!`**：不用定义结构体，列名自动成为字段；但匿名类型无法方便地命名/作为函数返回值，适合函数内用完即走。
+- **`query_as!`**：使用具名 struct，可跨函数返回；额外在编译期校验 **SQL 输出列 ↔ struct 字段**（列名匹配、顺序无关、不能多列或少字段、字段类型必须对应）；可空列字段必须写 `Option<T>`（或用 `as "col!"` 断言非空）；**不要求实现 `FromRow`**——与运行期 `query_as::<_, User>` 不同，后者走 `FromRow`，列名/类型问题到运行时报错。
+- 两者底层执行语义一致（`fetch_one`/`fetch_optional`/`fetch_all`、参数绑定、`.bind` 与宏参数），共享受 `DATABASE_URL`/`.sqlx/` 离线缓存约束。
+- 宏参数必须是编译期常量字符串；动态 SQL（筛选/排序/分页）只能走 QueryBuilder 或运行期 `query_as` + `.bind()`。
+
 ## 2. 离线模式：CI 不连库也能编译
 
 CI/构建机没有数据库怎么办？`cargo sqlx prepare` 把所有宏的校验结果缓存到 `.sqlx/` 目录：
