@@ -93,6 +93,8 @@ sqlx migrate run --database-url "sqlite:///tmp/mig-test.db?mode=rwc"  # ④ 临�
 
 schema 迁移负责建表，**大规模数据导入用独立 ETL 脚本/Job**，不要塞进日常迁移链（写死路径、内嵌二进制失效、长事务占迁移锁）。流程：跑迁移建好表（可加 `staging_*`）→ 导入原始数据（SQLite `ATTACH` + `INSERT SELECT`；PG `\copy`；MySQL `LOAD DATA`）→ 转换（字段映射、枚举归一、时区、单位如元→分、旧 ID 映射、按外键顺序）→ 分批 + 幂等（`ON CONFLICT`）→ 校验行数/金额汇总/约束 → 切流量。小规模一次性数据可直接写迁移（`INSERT ... SELECT` + `ON CONFLICT DO NOTHING`）。dump 里的个人信息不要提交 git。
 
+**防止导入出错**：备份必须做但不够（SQLite `.backup` / PG `pg_dump -Fc` 或快照，且要验证可恢复并记录基线）。真正防错靠：先 profiling 源数据并明确字段映射 → 原样进 `staging_*` 表、用 `id_map` 保留旧 ID 映射 → 在副本上全流程演练（字段抽样 + 行数/金额对账 + 跑两遍验幂等）→ 分批事务 + 唯一键幂等 upsert/`import_run_id` + 批状态表断点续跑 + 启动断言目标环境 → 导入后自动对账（行数/汇总/孤儿/约束，PG `ANALYZE`）→ 失败优先只清本次导入目标表，最坏才停写恢复备份。目标表是全新表最安全；就地向生产已有表灌数据必须先 expand。详见 `lessons/17-Rust-sqlx进阶.md` §5.7。
+
 ### 部署与版本对齐
 
 迁移脚本是发布制品的一部分：`migrate!()` 内嵌进二进制启动执行；生产更常见的是流水线显式执行 `sqlx migrate run`（独立 DDL 账号/Job），应用启动只校验版本。推荐顺序：构建 → 测试（空库跑迁移）→ 备份 → 迁移 → 滚动部署应用 → 冒烟。滚动发布要求迁移**向后兼容**（先加列、不立刻删列/加严格约束，expand-contract）；代码版本与数据库版本必须对齐。详细展开见 `lessons/17-Rust-sqlx进阶.md` §5。
